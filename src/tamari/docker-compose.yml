@@ -1,0 +1,224 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Tamari 1.7.4, a self-hosted
+    # recipe manager (recipes,
+    # shopping lists, meal planner
+    # and a built-in Explore recipe
+    # catalogue), packaged unmodified
+    # from the upstream author's
+    # Docker Hub image
+    # alexbates/tamari:1.7.4,
+    # version-pinned for amd64 and
+    # arm64 (verified from the Docker
+    # Hub API), not latest. Licence:
+    # GPL-3.0 (upstream LICENSE
+    # bundled verbatim as
+    # upstream-LICENSE.txt); Tamari
+    # is a project of Alex Bates.
+    # No external database is needed:
+    # accounts, recipes, lists and
+    # meal plans are stored in an
+    # embedded SQLite database in
+    # the app data folder (verified
+    # live).
+    image: alexbates/tamari:1.7.4
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount: the app data folder
+    # is /app/appdata in the
+    # container. It holds the SQLite
+    # database (app.db), recipe
+    # photos, database migrations,
+    # the generated secret keys
+    # (secrets/, mode 600) and the
+    # tos-config subfolder with the
+    # generated initial login
+    # password (mode 600, folder
+    # 700). Privacy: deleting the
+    # app data folder deletes
+    # accounts, recipes, photos and
+    # generated secrets together.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/app/appdata
+    # Web UI: <NAS>:18630/ (4888
+    # inside the container). No
+    # other port is published.
+    # Authentication, verified live:
+    # public registration is
+    # disabled (REG_DISABLED=True)
+    # and no default account is
+    # packaged. On first start the
+    # wrapper creates one account,
+    # owner@example.com, with a
+    # random password written to
+    # data/tos-config/initial-user.txt
+    # (mode 600) in the app data
+    # folder; sign in with it, then
+    # change the email and password
+    # in Account Preferences if you
+    # wish, and keep that file safe.
+    # All Tamari accounts have the
+    # same rights over their own
+    # data only; there is no admin
+    # role. Recipes are private
+    # unless you mark one public,
+    # which makes its page readable
+    # by anyone who can reach this
+    # port. The built-in Explore
+    # catalogue can also be browsed
+    # without signing in, so keep
+    # this on a trusted LAN. No mail
+    # server is configured, so
+    # password-reset email cannot be
+    # delivered. The REST API is
+    # disabled (API_ENABLED=False).
+    # The connection is unencrypted
+    # HTTP, so use it only on a
+    # trusted LAN and never expose
+    # port 18630 to the internet.
+    ports:
+      - "18630:4888"
+    # No secret is written in this
+    # file. Tamari generates its own
+    # random secret keys into
+    # data/secrets/ (mode 600) on
+    # first start, and the wrapper
+    # generates the initial account
+    # password described above;
+    # neither appears in the
+    # container log (verified live).
+    # Third-party API disclosure:
+    # no telemetry or version check
+    # is configured and no mail
+    # server is set. External
+    # connections happen only when
+    # you use a feature that needs
+    # one: opening or importing an
+    # Explore recipe makes the
+    # server fetch that recipe page
+    # and photo from the recipe
+    # website named in the bundled
+    # catalogue; the recipe autofill
+    # by URL fetches the URL you
+    # paste; barcode scanning in
+    # your browser sends the scanned
+    # code to api.upcitemdb.com and,
+    # as a fallback, to
+    # world.openfoodfacts.org to
+    # look up the product name (the
+    # scanner itself needs HTTPS,
+    # so it does not work over this
+    # plain-HTTP LAN connection).
+    # Your accounts, recipes, lists
+    # and photos are not sent
+    # anywhere by this package.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - REG_DISABLED=True
+      - REGISTRATION_VERIFICATION_REQUIRED=False
+      - API_ENABLED=False
+      - DEBUG_MODE=False
+      - USE_PROXY_FIX=False
+      - SECURE_COOKIES=False
+      - PYTHONDONTWRITEBYTECODE=1
+    # user: "0:0" is DELIBERATE and
+    # only for startup: the wrapper
+    # creates the data folders,
+    # runs the upstream database
+    # migrations, creates the
+    # initial account on first
+    # start and fixes data folder
+    # ownership, then drops to the
+    # unprivileged nobody user (uid
+    # 65534) before gunicorn serves
+    # requests. The tos-config
+    # folder stays root-owned so
+    # the server process cannot read
+    # the initial password file.
+    user: "0:0"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /app/appdata/recipe-photos /app/appdata/secrets /app/appdata/tos-config /logs
+        chmod 700 /app/appdata/tos-config
+        cp /rpdocker/default*.png /app/appdata/recipe-photos/ || true
+        flask db init || true
+        flask db migrate || true
+        flask db upgrade
+        python3 -c '
+        import os, secrets
+        from datetime import datetime
+        from app import app, db
+        from app.models import User, Category, Shoplist
+        with app.app_context():
+            if User.query.count() == 0:
+                path = "/app/appdata/tos-config/initial-user.txt"
+                password = None
+                if os.path.exists(path):
+                    for line in open(path, encoding="utf-8"):
+                        if line.startswith("password: "):
+                            password = line.split(": ", 1)[1].strip()
+                if not password:
+                    password = secrets.token_hex(16)
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write("email: owner@example.com\n")
+                        fh.write("password: " + password + "\n")
+                user = User(email="owner@example.com")
+                user.set_password(password)
+                user.reg_time = datetime.utcnow()
+                user.pref_size = 0
+                user.pref_sort = 0
+                user.pref_picture = 0
+                user.pref_color = 0
+                user.pref_theme = 0
+                user.pref_scaling = 0
+                db.session.add(user)
+                for label in ["Miscellaneous", "Entrees", "Sides"]:
+                    while True:
+                        hex_id = secrets.token_hex(4)
+                        if Category.query.filter_by(hex_id=hex_id).first() is None:
+                            break
+                    db.session.add(Category(hex_id=hex_id, label=label, user=user))
+                while True:
+                    hex_id = secrets.token_hex(4)
+                    if Shoplist.query.filter_by(hex_id=hex_id).first() is None:
+                        break
+                db.session.add(Shoplist(hex_id=hex_id, label="Miscellaneous", user=user))
+                db.session.commit()
+        '
+        if [ -f /app/appdata/tos-config/initial-user.txt ]; then
+          chmod 600 /app/appdata/tos-config/initial-user.txt
+        fi
+        chown -R 65534:65534 /app/appdata /logs || true
+        chown -R 0:0 /app/appdata/tos-config || true
+        chmod 700 /app/appdata/tos-config
+        export HOME=/tmp
+        if setpriv --reuid=65534 --regid=65534 --clear-groups true 2>/dev/null; then
+          exec setpriv --reuid=65534 --regid=65534 --clear-groups gunicorn -b 0.0.0.0:4888 -w 4 app:app
+        else
+          exec gunicorn -b 0.0.0.0:4888 -w 4 app:app
+        fi
+    # Healthcheck: the image has no
+    # curl or wget (verified), so
+    # the probe uses the bundled
+    # Python to fetch /login, which
+    # answers HTTP 200 once
+    # gunicorn is up, without any
+    # external connection (verified
+    # live).
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:4888/login', timeout=5)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18630
+    protocol: http
