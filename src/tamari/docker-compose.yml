@@ -123,32 +123,57 @@ services:
       - USE_PROXY_FIX=False
       - SECURE_COOKIES=False
       - PYTHONDONTWRITEBYTECODE=1
-    # user: "0:0" is DELIBERATE and
-    # only for startup: the wrapper
-    # creates the data folders,
-    # runs the upstream database
-    # migrations, creates the
-    # initial account on first
-    # start and fixes data folder
-    # ownership, then drops to the
-    # unprivileged nobody user (uid
-    # 65534) before gunicorn serves
-    # requests. The tos-config
-    # folder stays root-owned so
-    # the server process cannot read
-    # the initial password file.
-    user: "0:0"
+    # Non-root (V1 rectification):
+    # the wrapper creates the data
+    # folders, runs the upstream
+    # database migrations and
+    # creates the initial account
+    # on first start in the app
+    # data folder (which the
+    # installer gives to uid
+    # 65534), and gunicorn serves
+    # requests as the
+    # unprivileged nobody user
+    # (uid 65534), never as root.
+    # The wrapper runs from
+    # /app/appdata because the
+    # upstream app creates a
+    # relative 'logs' folder at
+    # import time; from / only
+    # root could create /logs.
+    # PYTHONPATH and FLASK_APP
+    # stay absolute so the app
+    # package still resolves,
+    # and the migrations folder
+    # is passed absolute to
+    # 'flask db' for the same
+    # reason (Flask-Migrate
+    # resolves it against CWD).
+    # NOTE: the tos-config folder
+    # is no longer root-owned, so
+    # the server process can read
+    # the initial password file;
+    # delete initial-user.txt
+    # after the first login.
+    user: "65534:65534"
     entrypoint:
       - /bin/sh
       - -c
       - |
         set -e
-        mkdir -p /app/appdata/recipe-photos /app/appdata/secrets /app/appdata/tos-config /logs
+        mkdir -p /app/appdata/recipe-photos /app/appdata/secrets /app/appdata/tos-config /app/appdata/logs
+        # Upstream creates its log folder as a relative 'logs'
+        # path at import time (app/__init__.py), so run from
+        # the app data folder: 'logs' then resolves to
+        # /app/appdata/logs, which uid 65534 owns. The old
+        # wrapper ran from / and only root could create /logs.
+        cd /app/appdata
+        export PYTHONPATH=/app FLASK_APP=/app/tamari.py
         chmod 700 /app/appdata/tos-config
         cp /rpdocker/default*.png /app/appdata/recipe-photos/ || true
-        flask db init || true
-        flask db migrate || true
-        flask db upgrade
+        flask db --directory /app/appdata/migrations init || true
+        flask db --directory /app/appdata/migrations migrate || true
+        flask db --directory /app/appdata/migrations upgrade
         python3 -c '
         import os, secrets
         from datetime import datetime
@@ -194,8 +219,6 @@ services:
         if [ -f /app/appdata/tos-config/initial-user.txt ]; then
           chmod 600 /app/appdata/tos-config/initial-user.txt
         fi
-        chown -R 65534:65534 /app/appdata /logs || true
-        chown -R 0:0 /app/appdata/tos-config || true
         chmod 700 /app/appdata/tos-config
         export HOME=/tmp
         if setpriv --reuid=65534 --regid=65534 --clear-groups true 2>/dev/null; then
